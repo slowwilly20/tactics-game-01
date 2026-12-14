@@ -5,8 +5,8 @@
 import { COLS, ROWS } from './config.js';
 import {
   attackTargets, currentBeat, currentUnit, doAttack, doMove, doSpecial, endTurn,
-  heroAutoTurn, living, newGame, reachable, specialNeedsTarget, specialTargets,
-  spiritTurn, unitAt,
+  heroAutoTurn, living, manhattan, newGame, reachable, specialNeedsTarget,
+  specialTargets, spiritTurn, unitAt,
 } from './world.js';
 import { BOARD, BUTTONS, buttonRect, draw, H, tileCenter, W } from './render.js';
 import { isMuted, setMuted, sfx } from './audio.js';
@@ -26,6 +26,9 @@ const ui = {
 };
 let animQueue = [];
 let lastBeat = state.beat;
+// Bumped on restart so timers/animation from the old game can never act on
+// the new one (a pending spirit turn would otherwise move a ghost unit).
+let generation = 0;
 
 function say(msg) { status.textContent = msg; }
 
@@ -56,7 +59,11 @@ function pump() {
   const ev = animQueue.shift();
   if (!ev) { afterQueue(); return; }
   ui.animating = true;
-  const finish = (ms) => setTimeout(() => { ui.animating = false; pump(); }, ms);
+  const gen = generation;
+  const finish = (ms) => setTimeout(() => {
+    if (gen !== generation) return; // restarted mid-animation: old game is gone
+    ui.animating = false; pump();
+  }, ms);
   if (ev.type === 'callback') { ev.fn(); finish(10); return; }
   if (ev.type === 'move') {
     sfx.move();
@@ -64,6 +71,7 @@ function pump() {
     const started = performance.now();
     const stepMs = 130;
     const tick = (now) => {
+      if (gen !== generation) return;
       const k = Math.min(1, (now - started) / (stepMs * (path.length - 1 || 1)));
       const seg = Math.min(path.length - 2, Math.floor(k * (path.length - 1)));
       const local = k * (path.length - 1) - seg;
@@ -123,7 +131,9 @@ function afterQueue() {
   const cur = currentUnit(state);
   if (state.phase === 'play' && cur && cur.side === 'spirit') {
     say(`${cur.name} moves…`);
+    const gen = generation;
     setTimeout(() => {
+      if (gen !== generation || currentUnit(state) !== cur) return;
       const events = spiritTurn(state, cur);
       enqueue(events, () => { endTurn(state); });
     }, 420);
@@ -150,13 +160,36 @@ function autoMode() {
 function setMode(mode) {
   const cur = currentUnit(state);
   if (!cur || cur.side !== 'hero' || ui.animating) return;
+  // Keyboard 1/2/3 can ask for a spent action the buttons already grey out;
+  // say why instead of entering a dead mode with nothing to click.
+  if (mode === 'move' && cur.moved) { say(`${cur.name} has already moved.`); autoMode(); return; }
+  if (mode === 'attack' && cur.acted) { say(`${cur.name} has already acted.`); autoMode(); return; }
+  if (mode === 'special' && (cur.acted || cur.cd > 0)) {
+    say(cur.acted ? `${cur.name} has already acted.`
+      : `${cur.special.name} is ready in ${cur.cd}.`);
+    autoMode(); return;
+  }
   clearMode();
   ui.mode = mode;
-  if (mode === 'move' && !cur.moved) ui.moveTiles = reachable(state, cur);
-  if (mode === 'attack' && !cur.acted) ui.targets = attackTargets(state, cur);
-  if (mode === 'special' && !cur.acted && cur.cd === 0) {
+  if (mode === 'move') ui.moveTiles = reachable(state, cur);
+  if (mode === 'attack') {
+    ui.targets = attackTargets(state, cur);
+    if (!ui.targets.length) {
+      say(cur.moved ? `No spirit within ${cur.name}'s reach — Space to wait.`
+        : `No spirit within ${cur.name}'s reach yet — move closer.`);
+    }
+  }
+  if (mode === 'special') {
     if (specialNeedsTarget(cur)) ui.targets = specialTargets(state, cur);
-    else { // instant special: roar / healing gong
+    else if (cur.id === 'barongan'
+        && !living(state, 'spirit').some((f) => manhattan(cur, f) <= 1)) {
+      say('No spirit beside Barongan — the roar is saved.');
+      autoMode();
+    } else if (cur.id === 'penabuh'
+        && !living(state, 'hero').some((a) => manhattan(cur, a) <= 2 && a.hp < a.maxHp)) {
+      say('No wounded guardian within reach — the gong is saved.');
+      autoMode();
+    } else { // instant special: roar / healing gong
       sfx.special();
       enqueue(doSpecial(state, cur), () => autoMode());
       ui.mode = null;
@@ -209,10 +242,14 @@ function waitTurn() {
 }
 
 function restart() {
+  generation += 1; // orphan every pending timer/animation of the old game
   state = newGame(seed + Math.floor(Math.random() * 1000));
   state.phase = 'play';
   lastBeat = state.beat;
   animQueue = [];
+  ui.animating = false;
+  ui.banner = null; ui.flash = null; ui.help = false;
+  clearMode();
   ui.floaters = []; ui.particles = []; ui.positions.clear(); ui.inspect = null;
   say('A new dusk. Hold the gate!');
   autoMode();

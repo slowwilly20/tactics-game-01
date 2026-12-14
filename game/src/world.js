@@ -137,7 +137,10 @@ export function damagePreview(state, attacker, defender, base = attacker.atk) {
   let dmg = base + beatBonus(state, attacker).dmg;
   dmg += terrainAt(attacker.x, attacker.y).strike || 0;
   dmg -= defender.def;
-  dmg -= terrainAt(defender.x, defender.y).guard || 0;
+  const ground = terrainAt(defender.x, defender.y);
+  dmg -= ground.guard || 0;
+  // Sawah water only blunts a blow struck from beside it, never a ranged one.
+  if (manhattan(attacker, defender) <= 1) dmg -= ground.meleeGuard || 0;
   return Math.max(1, dmg);
 }
 
@@ -187,7 +190,7 @@ export function doSpecial(state, unit, target = null) {
   if (unit.id === 'barongan') {
     state.log.push('Barongan roars — the gate itself answers!');
     for (const foe of living(state, 'spirit').filter((f) => manhattan(unit, f) <= 1)) {
-      dealDamage(state, unit, foe, 4 + beatBonus(state, unit).dmg - foe.def, events);
+      dealDamage(state, unit, foe, damagePreview(state, unit, foe, 4), events);
       if (foe.alive) { // shove one tile away if the ground allows
         const dx = Math.sign(foe.x - unit.x), dy = Math.sign(foe.y - unit.y);
         const nx = foe.x + dx, ny = foe.y + dy;
@@ -199,15 +202,16 @@ export function doSpecial(state, unit, target = null) {
     }
   } else if (unit.id === 'penari' && target) {
     state.log.push(`Sari's fans become a cyclone around ${target.name}!`);
-    dealDamage(state, unit, target, 5 + beatBonus(state, unit).dmg - target.def, events);
-    if (target.alive) dealDamage(state, unit, target, 5 + beatBonus(state, unit).dmg - target.def, events);
+    dealDamage(state, unit, target, damagePreview(state, unit, target, 5), events);
+    if (target.alive) dealDamage(state, unit, target, damagePreview(state, unit, target, 5), events);
   } else if (unit.id === 'dalang' && target) {
     state.log.push(`Ki Dalang's shadow puppet leaps at ${target.name}!`);
-    dealDamage(state, unit, target, 9 + beatBonus(state, unit).dmg - target.def, events);
+    dealDamage(state, unit, target, damagePreview(state, unit, target, 9), events);
   } else if (unit.id === 'penabuh') {
     state.log.push('Wira strikes the healing gong.');
     for (const ally of living(state, 'hero').filter((a) => manhattan(unit, a) <= 2)) {
       const healed = Math.min(9, ally.maxHp - ally.hp);
+      if (healed <= 0) continue; // no empty heal events to animate
       ally.hp += healed;
       events.push({ type: 'heal', unit: ally, amount: healed });
     }
@@ -247,7 +251,11 @@ export function spiritTurn(state, unit) {
       (manhattan(unit, a) - manhattan(unit, b)) || (a.hp - b.hp))[0];
 
   let target = pickTarget();
-  if (manhattan(unit, target) > unit.range || !hasSight(state, unit, target)) {
+  // Already able to strike someone? Stand and strike — never walk away from a
+  // guardian in range just because the nearest one is screened by stone.
+  const canStrikeNow = heroes.some(
+    (h) => manhattan(unit, h) <= unit.range && hasSight(state, unit, h));
+  if (!canStrikeNow && (manhattan(unit, target) > unit.range || !hasSight(state, unit, target))) {
     const tiles = [...reachable(state, unit).values()];
     let best = null, bestScore = Infinity;
     for (const tile of tiles) {
@@ -312,7 +320,9 @@ export function heroAutoTurn(state, unit) {
 export function rating(state) {
   if (state.phase !== 'won') return 0;
   const heroesLeft = living(state, 'hero').length;
-  if (heroesLeft === 4 && state.round <= 6) return 3;
-  if (heroesLeft >= 3) return 2;
+  // A normal win takes about ten rounds, so three stars must be earnable:
+  // everyone standing, or three standing with a fast finish.
+  if (heroesLeft === 4 || (heroesLeft === 3 && state.round <= 9)) return 3;
+  if (heroesLeft >= 2) return 2;
   return 1;
 }

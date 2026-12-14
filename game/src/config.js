@@ -14,7 +14,7 @@ export const ROWS = 8;
 //   G gerbang    the split gate the guardians defend, cost 1
 export const TERRAIN = {
   '.': { name: 'Grass', cost: 1 },
-  '~': { name: 'Sawah', cost: 2, guard: 1 },
+  '~': { name: 'Sawah', cost: 2, meleeGuard: 1 },
   '=': { name: 'Pematang', cost: 1, strike: 1 },
   T: { name: 'Beringin shade', cost: 2, guard: 2 },
   '#': { name: 'Stone', cost: Infinity, blocksSight: true },
@@ -72,32 +72,32 @@ export const HEROES = [
 export const SPIRITS = [
   {
     id: 'buto', name: 'Buto Ijo', title: 'The Green Giant', kind: 'buto', boss: true,
-    hp: 44, atk: 10, def: 3, move: 3, range: 1, speed: 4, x: 9, y: 3,
+    hp: 42, atk: 10, def: 3, move: 3, range: 1, speed: 4, x: 9, y: 3,
     color: '#3f7a3a', trim: '#b7e39a',
   },
   {
     id: 'genderuwo', name: 'Genderuwo', title: 'The Hairy One', kind: 'genderuwo',
-    hp: 30, atk: 9, def: 2, move: 4, range: 1, speed: 5, x: 9, y: 5,
+    hp: 28, atk: 9, def: 2, move: 4, range: 1, speed: 5, x: 9, y: 5,
     color: '#5a4632', trim: '#c9a87c',
   },
   {
     id: 'kunti', name: 'Kuntilanak', title: 'She Who Laughs', kind: 'kunti',
-    hp: 18, atk: 8, def: 0, move: 5, range: 3, speed: 8, x: 10, y: 1,
+    hp: 16, atk: 7, def: 0, move: 5, range: 3, speed: 8, x: 10, y: 1,
     color: '#e8e4da', trim: '#9db4c8',
   },
   {
     id: 'leak', name: 'Leak', title: 'The Flying Head', kind: 'leak',
-    hp: 16, atk: 9, def: 0, move: 7, range: 1, speed: 10, x: 10, y: 6,
+    hp: 15, atk: 9, def: 0, move: 7, range: 1, speed: 10, x: 10, y: 6,
     color: '#c23b4e', trim: '#ffb3ab',
   },
   {
     id: 'pocong', name: 'Pocong', title: 'The Hopping Shroud', kind: 'pocong',
-    hp: 22, atk: 7, def: 1, move: 5, range: 1, speed: 6, x: 8, y: 0,
+    hp: 20, atk: 7, def: 1, move: 5, range: 1, speed: 6, x: 8, y: 0,
     color: '#d8d2c4', trim: '#8a8272',
   },
   {
     id: 'tuyul', name: 'Tuyul', title: 'The Little Thief', kind: 'tuyul',
-    hp: 14, atk: 6, def: 0, move: 6, range: 2, speed: 11, x: 8, y: 7,
+    hp: 12, atk: 6, def: 0, move: 6, range: 2, speed: 11, x: 8, y: 7,
     color: '#8fb573', trim: '#e6f2c8',
   },
 ];
