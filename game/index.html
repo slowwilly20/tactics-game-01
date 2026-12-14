@@ -1,18 +1,335 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gong Penjaga — Guardians of the Village Gate</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #171126; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  :root {
+    --ink: #fff6e0;
+    --ink-dim: #d8c9a8;
+    --panel: #2a1f33;
+    --panel-edge: #57406e;
+    --gold: #ffd166;
+    --accent: #e2483d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(1200px 700px at 50% -10%, #4a3260 0%, #241a33 55%, #17101f 100%);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 12px 14px;
+  }
+  header {
+    width: 1240px;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 2px 4px 10px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 30px;
+    letter-spacing: 2px;
+    color: var(--gold);
+    text-shadow: 0 2px 0 #7a4a12, 0 4px 14px rgba(0,0,0,.55);
+    white-space: nowrap;
+  }
+  h1 small {
+    display: block;
+    font-size: 12.5px;
+    letter-spacing: 3.5px;
+    color: var(--ink-dim);
+    text-transform: uppercase;
+    margin-top: 1px;
+  }
+  #beat-panel {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--panel);
+    border: 2px solid var(--panel-edge);
+    border-radius: 14px;
+    padding: 7px 14px;
+  }
+  #beat-panel .round { font-size: 13px; color: var(--ink-dim); text-transform: uppercase; letter-spacing: 1.5px; }
+  #beat-name { font-size: 24px; font-weight: 900; color: var(--gold); letter-spacing: 1px; min-width: 92px; text-align: center; }
+  .beat-dots { display: flex; gap: 6px; }
+  .beat-dots span {
+    width: 13px; height: 13px; border-radius: 50%;
+    border: 2px solid var(--panel-edge); background: #1c1426;
+  }
+  .beat-dots span.on { background: var(--gold); border-color: var(--gold); box-shadow: 0 0 10px var(--gold); }
+  .head-buttons { display: flex; gap: 8px; }
+  button {
+    font: inherit;
+    color: var(--ink);
+    background: #3a2a4d;
+    border: 2px solid var(--panel-edge);
+    border-radius: 10px;
+    padding: 8px 14px;
+    cursor: pointer;
+    font-weight: 700;
+  }
+  button:hover:not(:disabled) { background: #4a3763; border-color: var(--gold); }
+  button:disabled { opacity: .42; cursor: default; }
+  button.primary { background: var(--accent); border-color: #ff8a7a; font-size: 17px; padding: 11px 26px; }
+  button.primary:hover:not(:disabled) { background: #f05548; }
+  main {
+    width: 1240px;
+    max-width: 100%;
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+  }
+  #board-wrap {
+    position: relative;
+    flex: 0 0 auto;
+    border: 3px solid #6b4d2a;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 14px 44px rgba(0,0,0,.6);
+    background: #1d3a3a;
+  }
+  canvas { display: block; }
+  #banner {
+    position: absolute;
+    top: 16px; left: 50%;
+    transform: translateX(-50%) scale(.92);
+    background: rgba(42,26,10,.92);
+    border: 2px solid var(--gold);
+    color: var(--gold);
+    font-size: 27px;
+    font-weight: 900;
+    letter-spacing: 3px;
+    padding: 7px 30px;
+    border-radius: 999px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .22s ease, transform .22s ease;
+    white-space: nowrap;
+    z-index: 5;
+  }
+  #banner.show { opacity: 1; transform: translateX(-50%) scale(1); }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    text-align: center;
+    background: rgba(20,12,28,.78);
+    padding: 30px 60px;
+    z-index: 6;
+  }
+  .overlay[hidden] { display: none; }
+  .overlay h2 {
+    margin: 0;
+    font-size: 52px;
+    letter-spacing: 4px;
+    color: var(--gold);
+    text-shadow: 0 3px 0 #7a4a12, 0 6px 22px rgba(0,0,0,.7);
+  }
+  .overlay h2.defeat { color: #c9b8e8; text-shadow: 0 3px 0 #3a2a55, 0 6px 22px rgba(0,0,0,.7); }
+  .overlay p { margin: 0; font-size: 17px; line-height: 1.55; color: var(--ink); max-width: 560px; }
+  .overlay .stars { font-size: 46px; letter-spacing: 10px; color: var(--gold); text-shadow: 0 0 18px rgba(255,209,102,.65); }
+  .overlay .stars .dim { color: #5a4a6e; text-shadow: none; }
+  .overlay .keys { font-size: 14px; color: var(--ink-dim); line-height: 1.9; }
+  kbd {
+    background: #17101f; border: 1px solid var(--panel-edge); border-bottom-width: 3px;
+    border-radius: 5px; padding: 1px 7px; font-family: inherit; font-weight: 700; color: var(--ink);
+  }
+  aside {
+    flex: 1 1 auto;
+    min-width: 330px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .card {
+    background: var(--panel);
+    border: 2px solid var(--panel-edge);
+    border-radius: 14px;
+    padding: 9px 15px;
+  }
+  .card h3 {
+    margin: 0 0 7px;
+    font-size: 13px;
+    letter-spacing: 2.5px;
+    text-transform: uppercase;
+    color: var(--ink-dim);
+  }
+  #turn-order { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    display: flex; align-items: center; gap: 6px;
+    border: 2px solid var(--panel-edge);
+    border-radius: 999px;
+    padding: 3px 11px 3px 5px;
+    font-size: 13.5px; font-weight: 700;
+    background: #1e1529;
+  }
+  .chip .dot { width: 15px; height: 15px; border-radius: 50%; border: 2px solid rgba(255,255,255,.55); }
+  .chip.spirit { color: #d9c8f5; }
+  .chip.active { border-color: var(--gold); background: #463312; box-shadow: 0 0 12px rgba(255,209,102,.45); }
+  .chip.done { opacity: .38; }
+  #unit-card .unit-head { display: flex; align-items: baseline; gap: 10px; }
+  #unit-name { font-size: 25px; font-weight: 900; }
+  #unit-title { color: var(--ink-dim); font-style: italic; font-size: 14.5px; }
+  #unit-beat { margin-left: auto; font-weight: 900; color: var(--gold); font-size: 14px; white-space: nowrap; }
+  .hp-bar { height: 15px; background: #17101f; border-radius: 8px; margin: 9px 0 4px; overflow: hidden; border: 1px solid var(--panel-edge); }
+  .hp-fill { height: 100%; background: linear-gradient(90deg, #57b83e, #8fe063); transition: width .3s ease; }
+  .hp-fill.low { background: linear-gradient(90deg, #c93a2e, #ff7a5c); }
+  #unit-hp-text { font-size: 13.5px; color: var(--ink-dim); font-weight: 700; }
+  .stat-row { display: flex; gap: 8px; margin-top: 10px; }
+  .stat {
+    flex: 1; text-align: center; background: #1e1529;
+    border: 1.5px solid var(--panel-edge); border-radius: 10px; padding: 6px 2px;
+  }
+  .stat b { display: block; font-size: 20px; color: var(--gold); }
+  .stat span { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--ink-dim); }
+  #unit-special { margin-top: 11px; font-size: 14.5px; line-height: 1.5; }
+  #unit-special b { color: #d9a8ff; }
+  #unit-terrain { margin-top: 7px; font-size: 13.5px; color: var(--ink-dim); }
+  #actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #actions button { padding: 8px 8px; font-size: 15.5px; }
+  #actions button.mode-on { border-color: var(--gold); background: #463312; }
+  #message {
+    min-height: 24px;
+    margin: 8px 0 2px;
+    font-size: 15.5px;
+    line-height: 1.45;
+    color: var(--ink);
+  }
+  #message.warn { color: #ffb199; }
+  #log {
+    height: 92px;
+    overflow-y: auto;
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--ink-dim);
+    scrollbar-width: thin;
+  }
+  #log div:last-child { color: var(--ink); font-weight: 700; }
+  footer {
+    width: 1240px; max-width: 100%;
+    margin-top: 10px;
+    font-size: 13.5px;
+    color: var(--ink-dim);
+    display: flex; gap: 22px; flex-wrap: wrap;
+  }
+  footer b { color: var(--ink); }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Gong Penjaga: a turn-based tactics game. Four village guardians defend a split gate against six spirits on a rice-field grid, strengthened in turn by the gamelan tempo."></canvas>
-<p id="status" role="status" aria-live="polite"></p>
-<script type="module" src="./src/main.js"></script>
+<header>
+  <h1>GONG PENJAGA<small>Guardians of the Village Gate</small></h1>
+  <div id="beat-panel" title="The gamelan beat empowers guardians; spirits never hear it">
+    <span class="round" id="round-label">Round 1</span>
+    <span id="beat-name">Kenong</span>
+    <span class="beat-dots" id="beat-dots"><span></span><span></span><span></span></span>
+  </div>
+  <div class="head-buttons">
+    <button id="btn-sound" type="button">Sound: on</button>
+    <button id="btn-help" type="button">Help (H)</button>
+    <button id="btn-restart" type="button">Restart (R)</button>
+  </div>
+</header>
+
+<main>
+  <div id="board-wrap">
+    <canvas id="board" width="748" height="544"></canvas>
+    <div id="banner"></div>
+
+    <section class="overlay" id="title-screen">
+      <h2>GONG PENJAGA</h2>
+      <p>Four guardians hold the split gate at dusk against six spirits from the
+      rice fields. Every round the gamelan beat turns — <b>Kenong</b>, <b>Kempul</b>,
+      then the great <b>GONG</b> — and the guardians it names strike harder.
+      The spirits never hear the music. Time your push to the beat.</p>
+      <button class="primary" id="btn-start" type="button">Sound the Kenong — Begin</button>
+      <p class="keys">Mouse or <kbd>←↑↓→</kbd>/<kbd>WASD</kbd> + <kbd>Enter</kbd> ·
+      <kbd>1</kbd> Move <kbd>2</kbd> Attack <kbd>3</kbd> Special <kbd>Space</kbd> Wait ·
+      <kbd>Esc</kbd> Cancel · <kbd>H</kbd> Help · <kbd>M</kbd> Sound · <kbd>R</kbd> Restart</p>
+    </section>
+
+    <section class="overlay" id="help-screen" hidden>
+      <h2 style="font-size:38px">How to Guard the Gate</h2>
+      <p>Guardians and spirits act in speed order each round (see the turn order).
+      On a guardian's turn: <b>move</b>, then <b>attack</b>, use a <b>special</b>, or
+      <b>wait</b> — or strike first and move after. Defeat all six spirits before
+      the last guardian falls.</p>
+      <p><b>The beat:</b> Kenong empowers Barongan &amp; Ki Dalang (+2 damage),
+      Kempul empowers Sari &amp; Wira (+2), the GONG round gives every guardian
+      +1 damage and +1 move. Empowered guardians wear a dashed gold ring.</p>
+      <p><b>The ground:</b> sawah is slow and blunts melee; the pematang dike
+      grants +1 damage; banyan shade gives −2 cover; stones block movement
+      and ranged sight. Specials recharge over 3 rounds.</p>
+      <button class="primary" id="btn-help-close" type="button">Back to the Gate</button>
+    </section>
+
+    <section class="overlay" id="end-screen" hidden>
+      <h2 id="end-title">THE GATE HOLDS</h2>
+      <div class="stars" id="end-stars"></div>
+      <p id="end-text"></p>
+      <button class="primary" id="btn-again" type="button">Guard Again (R)</button>
+    </section>
+  </div>
+
+  <aside>
+    <div class="card">
+      <h3>Turn Order</h3>
+      <div id="turn-order"></div>
+    </div>
+    <div class="card" id="unit-card">
+      <div class="unit-head">
+        <span id="unit-name">—</span>
+        <span id="unit-title"></span>
+        <span id="unit-beat"></span>
+      </div>
+      <div class="hp-bar"><div class="hp-fill" id="unit-hp-fill" style="width:100%"></div></div>
+      <div id="unit-hp-text"></div>
+      <div class="stat-row">
+        <div class="stat"><b id="stat-atk">–</b><span>Attack</span></div>
+        <div class="stat"><b id="stat-move">–</b><span>Move</span></div>
+        <div class="stat"><b id="stat-range">–</b><span>Range</span></div>
+        <div class="stat"><b id="stat-speed">–</b><span>Speed</span></div>
+      </div>
+      <div id="unit-special"></div>
+      <div id="unit-terrain"></div>
+    </div>
+    <div class="card">
+      <div id="actions">
+        <button id="act-move" type="button">1 · Move</button>
+        <button id="act-attack" type="button">2 · Attack</button>
+        <button id="act-special" type="button">3 · Special</button>
+        <button id="act-wait" type="button">Space · Wait</button>
+      </div>
+      <p id="message"></p>
+    </div>
+    <div class="card">
+      <h3>Battle Log</h3>
+      <div id="log"></div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <span><b>Sawah</b> slow, blunts melee</span>
+  <span><b>Pematang</b> +1 damage</span>
+  <span><b>Beringin shade</b> −2 cover</span>
+  <span><b>Stone</b> blocks sight</span>
+  <span>Gold dashed ring = empowered by this round's beat</span>
+</footer>
+
+<script type="module" src="src/main.js"></script>
 </body>
 </html>

@@ -1,384 +1,701 @@
-// Gong Penjaga — entry point: input (mouse + keyboard), the animation queue
-// that plays rule events back as motion, spirit turns, and the screenshot
-// scenes (?shot=start|play|end) which play real turns through the same rules.
+// Gong Penjaga — browser controller: input, turn flow, panels, and effects.
+// All rules live in world.js; this file only asks the engine what is legal
+// and shows the answer. A generation token guards every timer and animation
+// so a restart can never be haunted by the previous battle's callbacks.
 
-import { COLS, ROWS } from './config.js';
 import {
-  attackTargets, currentBeat, currentUnit, doAttack, doMove, doSpecial, endTurn,
-  heroAutoTurn, living, manhattan, newGame, reachable, specialNeedsTarget,
-  specialTargets, spiritTurn, unitAt,
+  createBattle, currentUnit, advanceTurn, beatOf, reachableTiles, attackTargets,
+  damagePreview, moveUnit, attackUnit, useSpecial, waitUnit, specialProblem,
+  specialTargets, aiTakeTurn, battleResult, unitAt, aliveUnits, mulberry32,
+  movePoints, tileKey, manhattan, terrainAt,
 } from './world.js';
-import { BOARD, BUTTONS, buttonRect, draw, H, tileCenter, W } from './render.js';
-import { isMuted, setMuted, sfx } from './audio.js';
+import { drawScene, TILE } from './render.js';
+import {
+  unlockAudio, toggleMuted, isMuted, playBeat, playHit, playSpecial,
+  playHeal, playDeath, playSelect, playVictory, playDefeat,
+} from './audio.js';
 
-const canvas = document.getElementById('game');
+const $ = (id) => document.getElementById(id);
+const canvas = $('board');
 const ctx = canvas.getContext('2d');
-const status = document.getElementById('status');
-canvas.width = W; canvas.height = H;
 
-const params = new URLSearchParams(location.search);
-const seed = Number(params.get('seed')) || 7;
-let state = newGame(seed);
-const ui = {
-  mode: null, moveTiles: null, targets: null, cursor: null, hoverTile: null,
-  inspect: null, floaters: [], particles: [], positions: new Map(),
-  flash: null, banner: null, help: false, animating: false,
-};
-let animQueue = [];
-let lastBeat = state.beat;
-// Bumped on restart so timers/animation from the old game can never act on
-// the new one (a pending spirit turn would otherwise move a ghost unit).
+const shotMode = new URLSearchParams(location.search).get('shot');
+
 let generation = 0;
+let state = createBattle(0);
+let phase = 'title'; // title | playing | over
+let mode = null; // move | attack | special
+let hasMoved = false;
+let hasActed = false;
+let reach = null;
+let targets = [];
+let cursor = { x: 5, y: 6 };
+let hover = null;
+let inspected = null;
+let busy = false;
+let logShown = 0;
+let floaters = [];
+let particles = [];
+const offsets = new Map();
 
-function say(msg) { status.textContent = msg; }
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const activeUnit = () => currentUnit(state);
+const isGuardianTurn = () => phase === 'playing' && !state.over
+  && activeUnit() && activeUnit().side === 'guardian' && activeUnit().alive;
 
-function burst(x, y, color, n = 16) {
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * Math.PI * 2, sp = 40 + Math.random() * 130;
-    ui.particles.push({
-      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60,
-      r: 2 + Math.random() * 3.4, color, age: 0, life: 0.55 + Math.random() * 0.4,
+// --- Panels -----------------------------------------------------------------
+
+function setMessage(text, warn = false) {
+  const el = $('message');
+  el.textContent = text;
+  el.classList.toggle('warn', warn);
+}
+
+function showBanner(text, gen = generation) {
+  const banner = $('banner');
+  banner.textContent = text;
+  banner.classList.add('show');
+  setTimeout(() => {
+    if (gen === generation) banner.classList.remove('show');
+  }, 1500);
+}
+
+function syncLog() {
+  const logEl = $('log');
+  while (logShown < state.log.length) {
+    const line = document.createElement('div');
+    line.textContent = state.log[logShown];
+    logEl.appendChild(line);
+    logShown += 1;
+  }
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function syncBeatPanel() {
+  const beat = beatOf(state);
+  $('round-label').textContent = `Round ${state.round}`;
+  $('beat-name').textContent = beat.name;
+  [...$('beat-dots').children].forEach((dot, i) => {
+    dot.classList.toggle('on', i === (state.round - 1) % 3);
+  });
+}
+
+function syncTurnOrder() {
+  const wrap = $('turn-order');
+  wrap.innerHTML = '';
+  state.order.forEach((unit, index) => {
+    const chip = document.createElement('span');
+    chip.className = `chip ${unit.side}`;
+    if (index === state.turnIndex && !state.over) chip.classList.add('active');
+    if (index < state.turnIndex || !unit.alive) chip.classList.add('done');
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = unit.color;
+    chip.append(dot, document.createTextNode(unit.alive ? unit.name : `${unit.name} ✝`));
+    wrap.appendChild(chip);
+  });
+}
+
+function describeTerrain(unit) {
+  const ground = terrainAt(unit.x, unit.y);
+  const notes = {
+    Sawah: 'standing in sawah — melee blows against them are blunted by 2.',
+    Pematang: 'on the pematang — +1 damage from dry high ground.',
+    'Naungan Beringin': 'in banyan shade — cover, −2 damage taken.',
+    'Gerbang Desa': 'at the village gate itself.',
+    Batu: 'on stone.',
+  };
+  return `${unit.name} is ${notes[ground.name] || `on ${ground.name}.`}`;
+}
+
+function syncUnitCard() {
+  const unit = inspected && inspected.alive ? inspected : activeUnit();
+  if (!unit) return;
+  const beat = beatOf(state);
+  $('unit-name').textContent = unit.name;
+  $('unit-name').style.color = unit.color === '#e9e4da' ? '#fff6e0' : unit.color;
+  $('unit-title').textContent = unit.title;
+  $('unit-beat').textContent = unit.side === 'spirit'
+    ? 'deaf to the music'
+    : beat.id === 'gong'
+      ? 'GONG: +1 dmg, +1 move'
+      : unit.instrument === beat.id
+        ? `${beat.name}: +${beat.bonus} damage`
+        : `tuned to ${unit.instrument}`;
+  const frac = Math.max(0, unit.hp / unit.maxHp);
+  const fill = $('unit-hp-fill');
+  fill.style.width = `${frac * 100}%`;
+  fill.classList.toggle('low', frac <= 0.3);
+  $('unit-hp-text').textContent = `HP ${unit.hp} / ${unit.maxHp}${unit.boss ? ' · BOSS' : ''}`;
+  $('stat-atk').textContent = unit.atk;
+  $('stat-move').textContent = movePoints(state, unit);
+  $('stat-range').textContent = unit.range;
+  $('stat-speed').textContent = unit.speed;
+  $('unit-special').innerHTML = unit.special
+    ? `<b>${unit.special.name}</b>${unit.cooldownLeft > 0 ? ` (ready in ${unit.cooldownLeft})` : ' (ready)'} — ${unit.special.blurb}`
+    : 'No special — it simply comes for the gate.';
+  $('unit-terrain').textContent = describeTerrain(unit);
+}
+
+function syncActions() {
+  const unit = activeUnit();
+  const mine = isGuardianTurn() && !busy;
+  $('act-move').disabled = !(mine && !hasMoved);
+  $('act-attack').disabled = !(mine && !hasActed);
+  $('act-special').disabled = !(mine && !hasActed && unit && unit.special);
+  $('act-wait').disabled = !mine;
+  $('act-move').classList.toggle('mode-on', mode === 'move');
+  $('act-attack').classList.toggle('mode-on', mode === 'attack');
+  $('act-special').classList.toggle('mode-on', mode === 'special');
+  $('act-special').textContent = unit && unit.special
+    ? `3 · ${unit.special.name}${unit.cooldownLeft > 0 ? ` (${unit.cooldownLeft})` : ''}`
+    : '3 · Special';
+}
+
+function syncPanels() {
+  syncBeatPanel();
+  syncTurnOrder();
+  syncUnitCard();
+  syncActions();
+  syncLog();
+}
+
+// --- Effects ----------------------------------------------------------------
+
+function burst(x, y, color, count = 16, speed = 2.6) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const velocity = (0.4 + Math.random()) * speed;
+    particles.push({
+      x: x * TILE + TILE / 2, y: y * TILE + TILE / 2,
+      vx: Math.cos(angle) * velocity, vy: Math.sin(angle) * velocity - 1.2,
+      radius: 2 + Math.random() * 3.4, color, life: 1,
     });
   }
 }
 
-function floater(unit, textStr, color, big = false) {
-  const c = tileCenter(unit.x, unit.y);
-  ui.floaters.push({ x: c.x, y: c.y - 52, text: textStr, color, big, age: 0, life: 1.15 });
+function floater(x, y, text, color) {
+  floaters.push({
+    x: x * TILE + TILE / 2, y: y * TILE + 6, text, color,
+    life: shotMode ? 999 : 1.35,
+  });
 }
 
-// Play rule events as animation, one at a time; input waits for the queue.
-function enqueue(events, done) {
-  for (const ev of events) animQueue.push(ev);
-  if (done) animQueue.push({ type: 'callback', fn: done });
-  pump();
+async function animateOffset(unitId, from, to, gen, ms = 240) {
+  const start = performance.now();
+  const dx = (from.x - to.x) * TILE;
+  const dy = (from.y - to.y) * TILE;
+  while (performance.now() - start < ms) {
+    if (gen !== generation) return;
+    const t = (performance.now() - start) / ms;
+    const ease = 1 - (1 - t) * (1 - t);
+    offsets.set(unitId, { x: dx * (1 - ease), y: dy * (1 - ease) });
+    await sleep(16);
+  }
+  offsets.delete(unitId);
 }
 
-function pump() {
-  if (ui.animating) return;
-  const ev = animQueue.shift();
-  if (!ev) { afterQueue(); return; }
-  ui.animating = true;
+// Play a batch of engine events as sound, floaters, and motion.
+async function presentEvents(events, gen) {
+  for (const event of events) {
+    if (gen !== generation) return;
+    if (event.type === 'move') {
+      await animateOffset(event.unit, event.from, event.to, gen, 200 + event.path.length * 45);
+    } else if (event.type === 'shove') {
+      await animateOffset(event.unit, event.from, event.to, gen, 190);
+    } else if (event.type === 'hit') {
+      floater(event.x, event.y, `−${event.damage}`, event.damage >= 11 ? '#ffd166' : '#ff8a7a');
+      burst(event.x, event.y, '#ffb199', event.damage >= 11 ? 22 : 13);
+      playHit(event.damage >= 11);
+      await sleep(300);
+    } else if (event.type === 'heal') {
+      floater(event.x, event.y, `+${event.amount}`, '#8fe063');
+      burst(event.x, event.y, '#b8ffb0', 14, 1.8);
+      playHeal();
+      await sleep(280);
+    } else if (event.type === 'death') {
+      burst(event.x, event.y, event.side === 'spirit' ? '#d9c8f5' : '#ffd166', 30, 3.4);
+      playDeath(event.side === 'spirit');
+      await sleep(420);
+    } else if (event.type === 'special') {
+      playSpecial(event.special);
+      burst(event.x, event.y, '#d9a8ff', 18, 2.2);
+      await sleep(240);
+    }
+    syncPanels();
+  }
+}
+
+// --- Turn flow --------------------------------------------------------------
+
+function refreshModeTargets() {
+  const unit = activeUnit();
+  reach = null;
+  targets = [];
+  if (!unit || !isGuardianTurn()) return;
+  if (mode === 'move' && !hasMoved) reach = reachableTiles(state, unit);
+  if (mode === 'attack' && !hasActed) targets = attackTargets(state, unit);
+  if (mode === 'special' && !hasActed) targets = specialTargets(state, unit);
+}
+
+function setMode(next) {
+  if (!isGuardianTurn() || busy) return;
+  const unit = activeUnit();
+  mode = next;
+  refreshModeTargets();
+  if (mode === 'attack' && targets.length === 0) {
+    const foes = aliveUnits(state, 'spirit');
+    const nearest = foes.sort((a, b) => manhattan(unit, a) - manhattan(unit, b))[0];
+    const dist = nearest ? manhattan(unit, nearest) : 0;
+    setMessage(nearest && dist <= unit.range
+      ? `No clear shot — a stone blocks ${unit.name}'s sight. Move to a new angle, or wait.`
+      : `No spirit within ${unit.name}'s range ${unit.range} (nearest is ${dist} tiles away). Move closer first.`, true);
+  } else if (mode === 'move') {
+    setMessage(hasActed
+      ? `${unit.name} has struck — now reposition, or press Space to end the turn.`
+      : `Move ${unit.name} (blue tiles), then attack or use a special.`);
+  } else if (mode === 'attack') {
+    const hints = targets.map((t) => {
+      const { damage, notes } = damagePreview(state, unit, t);
+      return `${t.name} −${damage}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+    });
+    setMessage(`Strike: ${hints.join(' · ')}`);
+  } else if (mode === 'special') {
+    setMessage(targets.length > 0
+      ? `Choose a spirit for ${unit.special.name}.`
+      : unit.special.blurb);
+  }
+  syncPanels();
+}
+
+function beginGuardianTurn() {
+  hasMoved = false;
+  hasActed = false;
+  inspected = null;
+  const unit = activeUnit();
+  cursor = { x: unit.x, y: unit.y };
+  setMode('move');
+}
+
+async function finishBattle(gen) {
+  phase = 'over';
+  mode = null;
+  const result = battleResult(state);
+  const won = result.winner === 'guardian';
+  $('end-title').textContent = won ? 'THE GATE HOLDS' : 'THE GATE FALLS';
+  $('end-title').classList.toggle('defeat', !won);
+  $('end-stars').innerHTML = won
+    ? '★★★'.slice(0, result.stars) + `<span class="dim">${'★★★'.slice(result.stars)}</span>`
+    : '';
+  $('end-text').textContent = won
+    ? `All six spirits dissolve into the mist in round ${result.rounds}, with ${result.guardiansStanding} of 4 guardians still standing. The gamelan settles back into the night.`
+    : `The spirits pour through the split gate in round ${result.rounds}. Somewhere in the dark, the gong sounds for nobody.`;
+  await sleep(650);
+  if (gen !== generation) return;
+  $('end-screen').hidden = false;
+  if (won) playVictory(); else playDefeat();
+  syncPanels();
+}
+
+// Run spirit turns (and round changes) until a guardian is up or it ends.
+async function processTurns(gen) {
+  busy = true;
+  syncPanels();
+  while (gen === generation && !state.over) {
+    const unit = activeUnit();
+    if (!unit) break;
+    if (unit.side === 'guardian') {
+      busy = false;
+      beginGuardianTurn();
+      syncPanels();
+      return;
+    }
+    inspected = unit;
+    setMessage(`${unit.name} ${unit.title} moves…`);
+    syncPanels();
+    await sleep(430);
+    if (gen !== generation) return;
+    const events = aiTakeTurn(state, unit, Math.random);
+    await presentEvents(events, gen);
+    if (gen !== generation) return;
+    if (state.over) break;
+    const step = advanceTurn(state);
+    if (step.newRound && !state.over) await announceRound(gen);
+  }
+  busy = false;
+  if (gen === generation && state.over) await finishBattle(gen);
+  syncPanels();
+}
+
+async function announceRound(gen) {
+  const beat = beatOf(state);
+  state.log.push(`— Round ${state.round}: ${beat.blurb}`);
+  showBanner(beat.id === 'gong' ? '♪ GONG ♪' : `♪ ${beat.name} ♪`, gen);
+  playBeat(beat.id);
+  syncPanels();
+  await sleep(620);
+}
+
+async function endGuardianTurn(gen) {
+  mode = null;
+  reach = null;
+  targets = [];
+  if (state.over) {
+    await finishBattle(gen);
+    return;
+  }
+  const step = advanceTurn(state);
+  if (step.newRound && !state.over) await announceRound(gen);
+  await processTurns(gen);
+}
+
+async function afterGuardianAction(gen) {
+  syncPanels();
+  if (state.over) {
+    await finishBattle(gen);
+    return;
+  }
+  if (hasActed && hasMoved) {
+    await endGuardianTurn(gen);
+  } else if (hasActed && !hasMoved) {
+    setMode('move');
+  } else if (hasMoved && !hasActed) {
+    const unit = activeUnit();
+    setMode(attackTargets(state, unit).length > 0 ? 'attack' : 'move');
+    if (mode === 'move') {
+      setMessage(`No spirit in ${unit.name}'s range from here — use a special, or Space to wait.`, true);
+      mode = null;
+      refreshModeTargets();
+      syncPanels();
+    }
+  }
+}
+
+async function doMove(dest) {
   const gen = generation;
-  const finish = (ms) => setTimeout(() => {
-    if (gen !== generation) return; // restarted mid-animation: old game is gone
-    ui.animating = false; pump();
-  }, ms);
-  if (ev.type === 'callback') { ev.fn(); finish(10); return; }
-  if (ev.type === 'move') {
-    sfx.move();
-    const path = ev.path.map((p) => tileCenter(p.x, p.y));
-    const started = performance.now();
-    const stepMs = 130;
-    const tick = (now) => {
-      if (gen !== generation) return;
-      const k = Math.min(1, (now - started) / (stepMs * (path.length - 1 || 1)));
-      const seg = Math.min(path.length - 2, Math.floor(k * (path.length - 1)));
-      const local = k * (path.length - 1) - seg;
-      const a = path[seg] || path[0], b = path[seg + 1] || a;
-      ui.positions.set(ev.unit.id, {
-        x: a.x + (b.x - a.x) * local,
-        y: a.y + (b.y - a.y) * local - Math.sin(local * Math.PI) * 7,
-      });
-      if (k < 1) requestAnimationFrame(tick);
-      else { ui.positions.delete(ev.unit.id); ui.animating = false; pump(); }
-    };
-    if (path.length > 1) requestAnimationFrame(tick); else finish(30);
+  const unit = activeUnit();
+  busy = true;
+  const result = moveUnit(state, unit, dest);
+  if (!result.ok) {
+    busy = false;
+    setMessage(result.error, true);
     return;
   }
-  if (ev.type === 'hit') {
-    sfx.hit();
-    ui.flash = { unit: ev.unit, k: 1 };
-    const c = tileCenter(ev.unit.x, ev.unit.y);
-    burst(c.x, c.y - 20, ev.unit.side === 'hero' ? '#ff9a7a' : '#c9a0ff');
-    floater(ev.unit, `-${ev.amount}`, ev.unit.side === 'hero' ? '#ff8a6e' : '#ffe27a', ev.amount >= 10);
-    setTimeout(() => { ui.flash = null; }, 260);
-    finish(430);
+  hasMoved = true;
+  cursor = { x: dest.x, y: dest.y };
+  playSelect();
+  await presentEvents(result.events, gen);
+  busy = false;
+  if (gen === generation) await afterGuardianAction(gen);
+}
+
+async function doAttack(defender) {
+  const gen = generation;
+  const unit = activeUnit();
+  busy = true;
+  const result = attackUnit(state, unit, defender);
+  if (!result.ok) {
+    busy = false;
+    setMessage(result.error, true);
+    syncPanels();
     return;
   }
-  if (ev.type === 'heal') {
-    if (ev.amount > 0) {
-      sfx.heal();
-      const c = tileCenter(ev.unit.x, ev.unit.y);
-      burst(c.x, c.y - 16, '#8ef0b0', 12);
-      floater(ev.unit, `+${ev.amount}`, '#8ef0b0');
-    }
-    finish(300);
+  hasActed = true;
+  mode = null;
+  targets = [];
+  await presentEvents(result.events, gen);
+  busy = false;
+  if (gen === generation) await afterGuardianAction(gen);
+}
+
+async function doSpecial(target = null) {
+  const gen = generation;
+  const unit = activeUnit();
+  // Refused specials spend nothing: no action, no cooldown.
+  const problem = specialProblem(state, unit);
+  if (problem) {
+    setMessage(problem, true);
+    syncPanels();
     return;
   }
-  if (ev.type === 'fall') {
-    sfx.fall();
-    const c = tileCenter(ev.unit.x, ev.unit.y);
-    burst(c.x, c.y - 18, ev.unit.side === 'hero' ? '#f6c453' : '#b48ae0', 30);
-    floater(ev.unit, ev.unit.side === 'hero' ? 'FALLEN' : 'FELLED',
-      ev.unit.side === 'hero' ? '#ff8a6e' : '#c9a0ff', true);
-    finish(560);
+  if (unit.special.id === 'puppet' && !target) {
+    setMode('special');
     return;
   }
-  if (ev.type === 'shove') { finish(220); return; }
-  finish(60);
-}
-
-function afterQueue() {
-  if (state.phase === 'won') { sfx.win(); say('Victory. The gate holds.'); return; }
-  if (state.phase === 'lost') { sfx.lose(); say('Defeat. The gate falls.'); return; }
-  if (state.beat !== lastBeat) {
-    lastBeat = state.beat;
-    const beat = currentBeat(state);
-    sfx.beat(beat.gong);
-    ui.banner = { text: beat.gong ? 'GONG!' : beat.name, sub: beat.note, age: 0, life: 1.7 };
-  }
-  const cur = currentUnit(state);
-  if (state.phase === 'play' && cur && cur.side === 'spirit') {
-    say(`${cur.name} moves…`);
-    const gen = generation;
-    setTimeout(() => {
-      if (gen !== generation || currentUnit(state) !== cur) return;
-      const events = spiritTurn(state, cur);
-      enqueue(events, () => { endTurn(state); });
-    }, 420);
-  } else if (cur) {
-    say(`${cur.name}'s turn. ${cur.moved ? '' : 'Move, '}attack or special.`);
-    autoMode();
-  }
-}
-
-function clearMode() {
-  ui.mode = null; ui.moveTiles = null; ui.targets = null;
-}
-
-// Sensible default: offer movement first, then targets.
-function autoMode() {
-  const cur = currentUnit(state);
-  clearMode();
-  if (!cur || cur.side !== 'hero' || state.phase !== 'play') return;
-  ui.cursor = { x: cur.x, y: cur.y };
-  if (!cur.moved) setMode('move');
-  else if (!cur.acted) setMode('attack');
-}
-
-function setMode(mode) {
-  const cur = currentUnit(state);
-  if (!cur || cur.side !== 'hero' || ui.animating) return;
-  // Keyboard 1/2/3 can ask for a spent action the buttons already grey out;
-  // say why instead of entering a dead mode with nothing to click.
-  if (mode === 'move' && cur.moved) { say(`${cur.name} has already moved.`); autoMode(); return; }
-  if (mode === 'attack' && cur.acted) { say(`${cur.name} has already acted.`); autoMode(); return; }
-  if (mode === 'special' && (cur.acted || cur.cd > 0)) {
-    say(cur.acted ? `${cur.name} has already acted.`
-      : `${cur.special.name} is ready in ${cur.cd}.`);
-    autoMode(); return;
-  }
-  clearMode();
-  ui.mode = mode;
-  if (mode === 'move') ui.moveTiles = reachable(state, cur);
-  if (mode === 'attack') {
-    ui.targets = attackTargets(state, cur);
-    if (!ui.targets.length) {
-      say(cur.moved ? `No spirit within ${cur.name}'s reach — Space to wait.`
-        : `No spirit within ${cur.name}'s reach yet — move closer.`);
-    }
-  }
-  if (mode === 'special') {
-    if (specialNeedsTarget(cur)) ui.targets = specialTargets(state, cur);
-    else if (cur.id === 'barongan'
-        && !living(state, 'spirit').some((f) => manhattan(cur, f) <= 1)) {
-      say('No spirit beside Barongan — the roar is saved.');
-      autoMode();
-    } else if (cur.id === 'penabuh'
-        && !living(state, 'hero').some((a) => manhattan(cur, a) <= 2 && a.hp < a.maxHp)) {
-      say('No wounded guardian within reach — the gong is saved.');
-      autoMode();
-    } else { // instant special: roar / healing gong
-      sfx.special();
-      enqueue(doSpecial(state, cur), () => autoMode());
-      ui.mode = null;
-    }
-  }
-}
-
-function heroActed() {
-  const cur = currentUnit(state);
-  clearMode();
-  if (state.phase !== 'play') { afterQueue(); return; }
-  if (cur && cur.moved && cur.acted) {
-    endTurn(state);
-    afterQueue();
-  } else autoMode();
-}
-
-function clickTile(x, y) {
-  const cur = currentUnit(state);
-  const clicked = unitAt(state, x, y);
-  if (clicked) ui.inspect = clicked;
-  if (!cur || cur.side !== 'hero' || ui.animating || state.phase !== 'play') return;
-  if (ui.mode === 'move' && ui.moveTiles && ui.moveTiles.has(`${x},${y}`)) {
-    const tile = ui.moveTiles.get(`${x},${y}`);
-    if (tile.x === cur.x && tile.y === cur.y) { cur.moved = true; heroActed(); return; }
-    enqueue(doMove(state, cur, tile), heroActed);
-    clearMode();
+  busy = true;
+  const result = useSpecial(state, unit, target);
+  if (!result.ok) {
+    busy = false;
+    setMessage(result.error, true);
+    syncPanels();
     return;
   }
-  if ((ui.mode === 'attack' || ui.mode === 'special') && ui.targets) {
-    const target = ui.targets.find((t) => t.x === x && t.y === y);
-    if (target) {
-      if (ui.mode === 'special') sfx.special();
-      const events = ui.mode === 'attack' ? doAttack(state, cur, target) : doSpecial(state, cur, target);
-      clearMode();
-      enqueue(events, heroActed);
-      return;
-    }
+  hasActed = true;
+  mode = null;
+  targets = [];
+  await presentEvents(result.events, gen);
+  busy = false;
+  if (gen === generation) await afterGuardianAction(gen);
+}
+
+async function doWait() {
+  if (!isGuardianTurn() || busy) return;
+  const gen = generation;
+  const unit = activeUnit();
+  if (!hasActed) {
+    const result = waitUnit(state, unit);
+    await presentEvents(result.events, gen);
   }
-  if (clicked === cur) autoMode();
+  if (gen === generation) await endGuardianTurn(gen);
 }
 
-function waitTurn() {
-  const cur = currentUnit(state);
-  if (!cur || cur.side !== 'hero' || ui.animating || state.phase !== 'play') return;
-  state.log.push(`${cur.name} holds position.`);
-  clearMode();
-  endTurn(state);
-  afterQueue();
+function startBattle() {
+  generation += 1;
+  const gen = generation;
+  state = createBattle(gen);
+  phase = 'playing';
+  mode = null;
+  hasMoved = false;
+  hasActed = false;
+  reach = null;
+  targets = [];
+  inspected = null;
+  busy = false;
+  logShown = 0;
+  floaters = [];
+  particles = [];
+  offsets.clear();
+  $('log').innerHTML = '';
+  $('end-screen').hidden = true;
+  $('title-screen').hidden = true;
+  state.log.push('Dusk. Six spirits come down from the sawah toward the split gate.');
+  state.log.push(`— Round 1: ${beatOf(state).blurb}`);
+  showBanner('♪ Kenong ♪', gen);
+  playBeat('kenong');
+  syncPanels();
+  processTurns(gen);
 }
 
-function restart() {
-  generation += 1; // orphan every pending timer/animation of the old game
-  state = newGame(seed + Math.floor(Math.random() * 1000));
-  state.phase = 'play';
-  lastBeat = state.beat;
-  animQueue = [];
-  ui.animating = false;
-  ui.banner = null; ui.flash = null; ui.help = false;
-  clearMode();
-  ui.floaters = []; ui.particles = []; ui.positions.clear(); ui.inspect = null;
-  say('A new dusk. Hold the gate!');
-  autoMode();
-}
+// --- Input ------------------------------------------------------------------
 
-function startPlay() {
-  if (state.phase !== 'title') return;
-  state.phase = 'play';
-  sfx.beat(false);
-  ui.banner = { text: 'KENONG', sub: currentBeat(state).note, age: 0, life: 1.7 };
-  afterQueue();
-}
-
-// ---- input ------------------------------------------------------------------
-
-function toCanvas(ev) {
+function tileFromEvent(event) {
   const rect = canvas.getBoundingClientRect();
-  return {
-    x: (ev.clientX - rect.left) * (W / rect.width),
-    y: (ev.clientY - rect.top) * (H / rect.height),
-  };
-}
-function tileAtPoint(p) {
-  const x = Math.floor((p.x - BOARD.x) / BOARD.tile);
-  const y = Math.floor((p.y - BOARD.y) / BOARD.tile);
-  return x >= 0 && y >= 0 && x < COLS && y < ROWS ? { x, y } : null;
+  const x = Math.floor((event.clientX - rect.left) / TILE);
+  const y = Math.floor((event.clientY - rect.top) / TILE);
+  if (x < 0 || y < 0 || x >= 11 || y >= 8) return null;
+  return { x, y };
 }
 
-canvas.addEventListener('pointermove', (ev) => {
-  ui.hoverTile = tileAtPoint(toCanvas(ev));
+canvas.addEventListener('mousemove', (event) => {
+  hover = tileFromEvent(event);
+  if (hover) {
+    const unit = unitAt(state, hover.x, hover.y);
+    if (unit) inspected = unit;
+    syncUnitCard();
+  }
 });
-canvas.addEventListener('pointerdown', (ev) => {
-  const p = toCanvas(ev);
-  if (state.phase === 'title') { startPlay(); return; }
-  if (state.phase === 'won' || state.phase === 'lost') return;
-  for (let i = 0; i < BUTTONS.length; i++) {
-    const r = buttonRect(i);
-    if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) {
-      sfx.select();
-      if (BUTTONS[i].id === 'wait') waitTurn(); else setMode(BUTTONS[i].id);
-      return;
+canvas.addEventListener('mouseleave', () => { hover = null; });
+
+canvas.addEventListener('click', (event) => {
+  unlockAudio();
+  const tile = tileFromEvent(event);
+  if (!tile || phase !== 'playing' || busy || state.over) return;
+  cursor = tile;
+  const clicked = unitAt(state, tile.x, tile.y);
+  if (clicked) inspected = clicked;
+  if (!isGuardianTurn()) { syncPanels(); return; }
+  if (mode === 'move' && !hasMoved && reach && reach.has(tileKey(tile.x, tile.y))
+      && !(tile.x === activeUnit().x && tile.y === activeUnit().y)) {
+    doMove(tile);
+  } else if (mode === 'attack' && clicked && targets.includes(clicked)) {
+    doAttack(clicked);
+  } else if (mode === 'special' && clicked && targets.includes(clicked)) {
+    doSpecial(clicked);
+  } else if (clicked === activeUnit()) {
+    setMode(hasMoved ? 'attack' : 'move');
+  } else {
+    syncPanels();
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  unlockAudio();
+  const key = event.key.toLowerCase();
+  if (key === 'm') { syncSoundButton(toggleMuted()); return; }
+  if (key === 'r') { startBattle(); return; }
+  if (key === 'h') { toggleHelp(); return; }
+  if (phase === 'title' && (key === 'enter' || key === ' ')) { startBattle(); return; }
+  if (phase !== 'playing' || busy || state.over) return;
+  const moves = {
+    arrowleft: [-1, 0], a: [-1, 0], arrowright: [1, 0], d: [1, 0],
+    arrowup: [0, -1], w: [0, -1], arrowdown: [0, 1], s: [0, 1],
+  };
+  if (moves[key]) {
+    event.preventDefault();
+    const [dx, dy] = moves[key];
+    cursor = {
+      x: Math.min(10, Math.max(0, cursor.x + dx)),
+      y: Math.min(7, Math.max(0, cursor.y + dy)),
+    };
+    const unit = unitAt(state, cursor.x, cursor.y);
+    if (unit) inspected = unit;
+    syncPanels();
+  } else if (key === '1') setMode('move');
+  else if (key === '2') setMode('attack');
+  else if (key === '3') doSpecial();
+  else if (key === ' ') { event.preventDefault(); doWait(); }
+  else if (key === 'escape') {
+    mode = null;
+    refreshModeTargets();
+    setMessage('Cancelled. Choose Move, Attack, Special, or Wait.');
+    syncPanels();
+  } else if (key === 'enter') {
+    if (!isGuardianTurn()) return;
+    const clicked = unitAt(state, cursor.x, cursor.y);
+    if (mode === 'move' && !hasMoved && reach && reach.has(tileKey(cursor.x, cursor.y))
+        && !(cursor.x === activeUnit().x && cursor.y === activeUnit().y)) doMove(cursor);
+    else if (mode === 'attack' && clicked && targets.includes(clicked)) doAttack(clicked);
+    else if (mode === 'special' && clicked && targets.includes(clicked)) doSpecial(clicked);
+  }
+});
+
+function toggleHelp() {
+  const help = $('help-screen');
+  help.hidden = !help.hidden;
+}
+
+function syncSoundButton(mutedNow = isMuted()) {
+  $('btn-sound').textContent = mutedNow ? 'Sound: off' : 'Sound: on';
+}
+
+$('btn-start').addEventListener('click', () => { unlockAudio(); startBattle(); });
+$('btn-again').addEventListener('click', () => { unlockAudio(); startBattle(); });
+$('btn-restart').addEventListener('click', () => { unlockAudio(); startBattle(); });
+$('btn-help').addEventListener('click', () => { unlockAudio(); toggleHelp(); });
+$('btn-help-close').addEventListener('click', toggleHelp);
+$('btn-sound').addEventListener('click', () => { unlockAudio(); syncSoundButton(toggleMuted()); });
+$('act-move').addEventListener('click', () => { unlockAudio(); setMode('move'); });
+$('act-attack').addEventListener('click', () => { unlockAudio(); setMode('attack'); });
+$('act-special').addEventListener('click', () => { unlockAudio(); doSpecial(); });
+$('act-wait').addEventListener('click', () => { unlockAudio(); doWait(); });
+
+// --- Render loop --------------------------------------------------------------
+
+let lastFrame = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastFrame) / 1000);
+  lastFrame = now;
+  for (const particle of particles) {
+    particle.x += particle.vx;
+    particle.y += particle.vy;
+    particle.vy += 0.05;
+    particle.life -= dt * 1.4;
+  }
+  particles = particles.filter((p) => p.life > 0);
+  for (const item of floaters) {
+    if (item.life < 100) {
+      item.y -= dt * 34;
+      item.life -= dt;
     }
   }
-  const tile = tileAtPoint(p);
-  if (tile) { ui.cursor = tile; clickTile(tile.x, tile.y); }
-});
-
-window.addEventListener('keydown', (ev) => {
-  const k = ev.key.toLowerCase();
-  if (k === 'm') { setMuted(!isMuted()); say(isMuted() ? 'Sound off' : 'Sound on'); return; }
-  if (k === 'h') { ui.help = !ui.help; return; }
-  if (k === 'r' && state.phase !== 'title') { restart(); return; }
-  if (state.phase === 'title') { if (k === 'enter' || k === ' ') startPlay(); return; }
-  if (state.phase !== 'play') return;
-  const cur = currentUnit(state);
-  if (!ui.cursor && cur) ui.cursor = { x: cur.x, y: cur.y };
-  const moves = { arrowup: [0, -1], w: [0, -1], arrowdown: [0, 1], s: [0, 1],
-    arrowleft: [-1, 0], a: [-1, 0], arrowright: [1, 0], d: [1, 0] };
-  if (moves[k]) {
-    ev.preventDefault();
-    ui.cursor.x = Math.max(0, Math.min(COLS - 1, ui.cursor.x + moves[k][0]));
-    ui.cursor.y = Math.max(0, Math.min(ROWS - 1, ui.cursor.y + moves[k][1]));
-    ui.hoverTile = { ...ui.cursor };
-    const u = unitAt(state, ui.cursor.x, ui.cursor.y);
-    if (u) ui.inspect = u;
-  } else if (k === 'enter') {
-    clickTile(ui.cursor.x, ui.cursor.y);
-  } else if (k === '1') setMode('move');
-  else if (k === '2') setMode('attack');
-  else if (k === '3') setMode('special');
-  else if (k === ' ') { ev.preventDefault(); waitTurn(); }
-  else if (k === 'escape') { ui.help = false; autoMode(); }
-});
-
-// ---- screenshot scenes --------------------------------------------------------
-// ?shot=start|play|end plays real turns with the auto brain, then freezes a
-// representative frame: title, mid-battle with highlights, victory.
-
-function playAutoTurns(maxTurns) {
-  let guard = 0;
-  while (state.phase === 'play' && guard++ < maxTurns) {
-    const cur = currentUnit(state);
-    if (!cur) break;
-    if (cur.side === 'hero') heroAutoTurn(state, cur);
-    else spiritTurn(state, cur);
-    if (state.phase === 'play') endTurn(state);
+  floaters = floaters.filter((f) => f.life > 0);
+  const focus = hover || cursor;
+  let pathPreview = null;
+  if (mode === 'move' && reach && focus) {
+    const entry = reach.get(tileKey(focus.x, focus.y));
+    if (entry) pathPreview = entry.path;
   }
-}
-
-const shot = params.get('shot');
-if (shot === 'start') {
-  // Title over the untouched board.
-} else if (shot === 'play') {
-  state.phase = 'play';
-  playAutoTurns(14);
-  // Freeze on a guardian's turn with movement offered, if the game allows.
-  let guard = 0;
-  while (state.phase === 'play' && currentUnit(state)?.side !== 'hero' && guard++ < 12) {
-    spiritTurn(state, currentUnit(state));
-    if (state.phase === 'play') endTurn(state);
-  }
-  lastBeat = state.beat;
-  autoMode();
-  ui.banner = { text: currentBeat(state).gong ? 'GONG!' : currentBeat(state).name,
-    sub: currentBeat(state).note, age: 0.55, life: 1.7 };
-} else if (shot === 'end') {
-  state.phase = 'play';
-  playAutoTurns(400);
-  if (state.phase === 'play') state.phase = living(state, 'spirit').length === 0 ? 'won' : 'lost';
-}
-
-// ---- frame loop ---------------------------------------------------------------
-
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  for (const f of ui.floaters) f.age += dt;
-  ui.floaters = ui.floaters.filter((f) => f.age < f.life);
-  for (const p of ui.particles) {
-    p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt;
-  }
-  ui.particles = ui.particles.filter((p) => p.age < p.life);
-  if (ui.banner) {
-    ui.banner.age += dt;
-    if (ui.banner.age >= ui.banner.life) ui.banner = null;
-  }
-  draw(ctx, state, ui, now);
+  drawScene(ctx, {
+    state, mode, reach, targets, cursor, hover, pathPreview,
+    activeId: activeUnit() ? activeUnit().id : null,
+    floaters, particles, offsets, time: now,
+  });
   requestAnimationFrame(frame);
 }
+
+// --- Screenshot scenes (?shot=start|play|end) ---------------------------------
+// Real battles driven through the same engine, frozen at a readable moment.
+
+function setupShot(kind) {
+  $('banner').style.transition = 'none';
+  generation += 1;
+  state = createBattle(generation);
+  phase = 'playing';
+  logShown = 0;
+  $('log').innerHTML = '';
+  $('title-screen').hidden = true;
+  state.log.push('Dusk. Six spirits come down from the sawah toward the split gate.');
+  state.log.push(`— Round 1: ${beatOf(state).blurb}`);
+
+  if (kind === 'start') {
+    const sari = state.units.find((u) => u.id === 'sari');
+    state.turnIndex = state.order.indexOf(sari);
+    inspected = sari;
+    cursor = { x: sari.x, y: sari.y };
+    hasMoved = false; hasActed = false;
+    mode = 'move';
+    reach = reachableTiles(state, sari);
+    setMessage('Move Sari (blue tiles), then attack or use a special. Kenong empowers Barongan & Ki Dalang this round.');
+    showBanner('♪ Kenong ♪');
+  } else if (kind === 'play') {
+    const rng = mulberry32(20261214);
+    // One full round of real AI turns, then freeze on a guardian decision.
+    let guard = 0;
+    while (state.round <= 1 && !state.over && guard < 200) {
+      guard += 1;
+      const unit = activeUnit();
+      if (unit && unit.alive) aiTakeTurn(state, unit, rng);
+      advanceTurn(state);
+    }
+    while (!state.over && activeUnit() && activeUnit().side !== 'guardian') {
+      aiTakeTurn(state, activeUnit(), rng);
+      advanceTurn(state);
+    }
+    const unit = activeUnit();
+    inspected = unit;
+    cursor = { x: unit.x, y: unit.y };
+    hasMoved = false; hasActed = false;
+    mode = 'move';
+    reach = reachableTiles(state, unit);
+    targets = attackTargets(state, unit);
+    setMessage(targets.length > 0
+      ? `Move ${unit.name} (blue tiles) or strike ${targets.map((t) => `${t.name} −${damagePreview(state, unit, t).damage}`).join(' · ')}.`
+      : `Move ${unit.name} (blue tiles), then attack or use a special.`);
+    showBanner(beatOf(state).id === 'gong' ? '♪ GONG ♪' : `♪ ${beatOf(state).name} ♪`);
+    const hurt = aliveUnits(state, 'spirit')[0];
+    if (hurt) floater(hurt.x, hurt.y, '−9', '#ffd166');
+  } else if (kind === 'end') {
+    // Replay whole battles until one ends in a guardian victory, then freeze it.
+    for (let seed = 7; seed < 400 && !state.over; seed++) {
+      state = createBattle(generation);
+      const rng = mulberry32(seed);
+      let guard = 0;
+      while (!state.over && state.round <= 40 && guard < 2000) {
+        guard += 1;
+        const unit = activeUnit();
+        if (unit && unit.alive) aiTakeTurn(state, unit, rng);
+        advanceTurn(state);
+      }
+      if (state.winner !== 'guardian' || aliveUnits(state, 'guardian').length < 2) state.over = false;
+    }
+    // Show the whole roster in the turn order, fallen and standing alike.
+    state.order = [...state.units].sort((a, b) => b.speed - a.speed);
+    state.turnIndex = state.order.length;
+    phase = 'over';
+    mode = null;
+    const result = battleResult(state);
+    $('end-title').textContent = 'THE GATE HOLDS';
+    $('end-stars').innerHTML = '★★★'.slice(0, result.stars)
+      + `<span class="dim">${'★★★'.slice(result.stars)}</span>`;
+    $('end-text').textContent = `All six spirits dissolve into the mist in round ${result.rounds}, with ${result.guardiansStanding} of 4 guardians still standing. The gamelan settles back into the night.`;
+    $('end-screen').hidden = false;
+    inspected = aliveUnits(state, 'guardian')[0] || state.units[0];
+    setMessage('The gate holds. Guard again?');
+  }
+  syncPanels();
+}
+
+if (shotMode) setupShot(shotMode);
+else syncPanels();
+syncSoundButton();
 requestAnimationFrame(frame);
-say('Gong Penjaga. Click or press Enter to begin.');

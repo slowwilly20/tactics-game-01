@@ -1,70 +1,188 @@
-// Gong Penjaga — synthesized gamelan-flavoured sound, no audio files.
-// Pelog-ish scale, metallophone pings with a slow shimmer, and a real gong:
-// a low fundamental with inharmonic partials that bloom and decay.
+// Gong Penjaga — synthesized gamelan. No audio files: every metallophone,
+// gong, hit, and heal is built from oscillators and filtered noise at runtime.
+// The context is created lazily on the first user interaction, as browsers require.
 
 let ctx = null;
+let master = null;
 let muted = false;
 
-export function setMuted(value) { muted = value; }
-export const isMuted = () => muted;
-
-function audio() {
-  if (!ctx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    ctx = new AC();
-  }
-  if (ctx.state === 'suspended') ctx.resume();
-  return ctx;
+export function isMuted() {
+  return muted;
 }
 
-const PELOG = [0, 1, 3, 7, 8, 10, 12]; // semitone steps, loosely pelog
-const freq = (step, base = 392) => base * Math.pow(2, PELOG[step % PELOG.length] / 12 + Math.floor(step / PELOG.length));
+export function setMuted(value) {
+  muted = value;
+  if (master && ctx) master.gain.setValueAtTime(muted ? 0 : 0.5, ctx.currentTime);
+  return muted;
+}
 
-function ping(step, { gain = 0.12, decay = 1.4, base = 392 } = {}) {
-  if (muted) return;
-  const ac = audio(); if (!ac) return;
-  const t = ac.currentTime;
-  const f = freq(step, base);
-  for (const [mult, g] of [[1, 1], [2.76, 0.35], [5.4, 0.12]]) {
-    const osc = ac.createOscillator();
-    const env = ac.createGain();
+export function toggleMuted() {
+  return setMuted(!muted);
+}
+
+// Call from any click/keypress; safe to call repeatedly.
+export function unlockAudio() {
+  if (ctx) {
+    if (ctx.state === 'suspended') ctx.resume();
+    return;
+  }
+  const AudioCtor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtor) return;
+  ctx = new AudioCtor();
+  master = ctx.createGain();
+  master.gain.value = muted ? 0 : 0.5;
+  const compressor = ctx.createDynamicsCompressor();
+  master.connect(compressor);
+  compressor.connect(ctx.destination);
+}
+
+// One struck metal bar: a fundamental plus inharmonic partials, fast attack,
+// long shimmering decay — the recipe for kenong and kempul alike.
+function metallophone(freq, { gain = 0.3, decay = 2.4, delay = 0 } = {}) {
+  if (!ctx || muted) return;
+  const t0 = ctx.currentTime + delay;
+  const partials = [
+    { ratio: 1, level: 1 },
+    { ratio: 2.76, level: 0.45 },
+    { ratio: 5.4, level: 0.18 },
+    { ratio: 8.9, level: 0.07 },
+  ];
+  for (const { ratio, level } of partials) {
+    const osc = ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.value = f * mult;
-    env.gain.setValueAtTime(gain * g, t);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-    osc.connect(env).connect(ac.destination);
-    osc.start(t); osc.stop(t + decay + 0.05);
+    osc.frequency.value = freq * ratio;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t0);
+    env.gain.linearRampToValueAtTime(gain * level, t0 + 0.005);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + decay / (1 + ratio * 0.35));
+    osc.connect(env);
+    env.connect(master);
+    osc.start(t0);
+    osc.stop(t0 + decay + 0.1);
   }
 }
 
-export function gong(big = false) {
-  if (muted) return;
-  const ac = audio(); if (!ac) return;
-  const t = ac.currentTime;
-  const base = big ? 65.4 : 98;
-  const decay = big ? 4.5 : 2.6;
-  for (const [mult, g] of [[1, 0.5], [1.5, 0.28], [2.02, 0.22], [2.74, 0.14], [3.76, 0.08]]) {
-    const osc = ac.createOscillator();
-    const env = ac.createGain();
+// The great gong: deep fundamental, slow bloom, very long tail.
+function gongStrike(freq = 82, gain = 0.55, decay = 5.5) {
+  if (!ctx || muted) return;
+  const t0 = ctx.currentTime;
+  const partials = [
+    { ratio: 1, level: 1 },
+    { ratio: 1.48, level: 0.6 },
+    { ratio: 2.09, level: 0.45 },
+    { ratio: 2.94, level: 0.3 },
+    { ratio: 4.2, level: 0.16 },
+  ];
+  for (const { ratio, level } of partials) {
+    const osc = ctx.createOscillator();
     osc.type = 'sine';
-    osc.frequency.value = base * mult;
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.exponentialRampToValueAtTime(0.16 * g + 0.02, t + 0.08);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-    osc.connect(env).connect(ac.destination);
-    osc.start(t); osc.stop(t + decay + 0.05);
+    osc.frequency.setValueAtTime(freq * ratio * 1.01, t0);
+    osc.frequency.exponentialRampToValueAtTime(freq * ratio, t0 + 0.4);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t0);
+    env.gain.linearRampToValueAtTime(gain * level, t0 + 0.03 + ratio * 0.02);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + decay);
+    osc.connect(env);
+    env.connect(master);
+    osc.start(t0);
+    osc.stop(t0 + decay + 0.1);
   }
 }
 
-export const sfx = {
-  select: () => ping(4, { gain: 0.06, decay: 0.5 }),
-  move: () => ping(2, { gain: 0.05, decay: 0.4 }),
-  hit: () => { ping(1, { gain: 0.14, decay: 0.7, base: 196 }); },
-  fall: () => { ping(0, { gain: 0.16, decay: 1.8, base: 130.8 }); },
-  heal: () => { ping(5, { gain: 0.09 }); setTimeout(() => ping(7, { gain: 0.09 }), 140); },
-  special: () => { ping(3, { gain: 0.12 }); setTimeout(() => ping(6, { gain: 0.12 }), 110); },
-  beat: (isGong) => (isGong ? gong(true) : ping(6, { gain: 0.1, decay: 2 })),
-  win: () => { [0, 2, 4, 7].forEach((s, i) => setTimeout(() => ping(s, { gain: 0.13 }), i * 170)); setTimeout(() => gong(true), 720); },
-  lose: () => { [4, 3, 1, 0].forEach((s, i) => setTimeout(() => ping(s, { gain: 0.12, base: 196 }), i * 220)); },
-};
+function noiseBurst({ gain = 0.2, decay = 0.15, filterFreq = 1800, delay = 0 } = {}) {
+  if (!ctx || muted) return;
+  const t0 = ctx.currentTime + delay;
+  const length = Math.max(1, Math.floor(ctx.sampleRate * decay));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / length);
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = filterFreq;
+  filter.Q.value = 0.8;
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(gain, t0);
+  env.gain.exponentialRampToValueAtTime(0.0001, t0 + decay);
+  source.connect(filter);
+  filter.connect(env);
+  env.connect(master);
+  source.start(t0);
+}
+
+// Pelog-flavoured pitches for the three beats.
+const BEAT_PITCH = { kenong: 587.33, kempul: 440, gong: 82.4 };
+
+export function playBeat(beatId) {
+  if (beatId === 'gong') {
+    gongStrike(BEAT_PITCH.gong);
+    metallophone(329.63, { gain: 0.16, decay: 3, delay: 0.05 });
+  } else if (beatId === 'kenong') {
+    metallophone(BEAT_PITCH.kenong, { gain: 0.3, decay: 2.6 });
+    metallophone(BEAT_PITCH.kenong * 1.5, { gain: 0.12, decay: 1.8, delay: 0.09 });
+  } else {
+    metallophone(BEAT_PITCH.kempul, { gain: 0.28, decay: 2.2 });
+    metallophone(BEAT_PITCH.kempul * 0.75, { gain: 0.1, decay: 1.6, delay: 0.09 });
+  }
+}
+
+export function playHit(heavy = false) {
+  noiseBurst({ gain: heavy ? 0.34 : 0.2, decay: heavy ? 0.28 : 0.16, filterFreq: heavy ? 700 : 1500 });
+  metallophone(heavy ? 196 : 293.66, { gain: 0.12, decay: 0.7 });
+}
+
+export function playSpecial(specialId) {
+  switch (specialId) {
+    case 'roar':
+      gongStrike(65.4, 0.5, 3.5);
+      noiseBurst({ gain: 0.3, decay: 0.5, filterFreq: 400 });
+      break;
+    case 'cyclone':
+      noiseBurst({ gain: 0.22, decay: 0.7, filterFreq: 2600 });
+      metallophone(880, { gain: 0.14, decay: 1.2, delay: 0.08 });
+      metallophone(1174.66, { gain: 0.1, decay: 1.2, delay: 0.18 });
+      break;
+    case 'puppet':
+      metallophone(739.99, { gain: 0.2, decay: 1.6 });
+      metallophone(1108.73, { gain: 0.14, decay: 1.4, delay: 0.12 });
+      break;
+    case 'healing-gong':
+      gongStrike(164.81, 0.34, 4);
+      metallophone(659.25, { gain: 0.12, decay: 2.4, delay: 0.1 });
+      break;
+    default:
+      metallophone(523.25, { gain: 0.18, decay: 1.5 });
+  }
+}
+
+export function playHeal() {
+  metallophone(659.25, { gain: 0.12, decay: 1.8 });
+  metallophone(987.77, { gain: 0.1, decay: 1.8, delay: 0.1 });
+}
+
+export function playDeath(spirit = true) {
+  if (spirit) {
+    metallophone(1174.66, { gain: 0.12, decay: 2.2 });
+    metallophone(587.33, { gain: 0.1, decay: 2.6, delay: 0.14 });
+  } else {
+    gongStrike(73.42, 0.45, 4.5);
+  }
+}
+
+export function playSelect() {
+  metallophone(783.99, { gain: 0.07, decay: 0.5 });
+}
+
+export function playVictory() {
+  metallophone(523.25, { gain: 0.22, decay: 2.4 });
+  metallophone(659.25, { gain: 0.22, decay: 2.4, delay: 0.18 });
+  metallophone(783.99, { gain: 0.22, decay: 2.8, delay: 0.36 });
+  gongStrike(82.4, 0.5, 6);
+}
+
+export function playDefeat() {
+  metallophone(392, { gain: 0.2, decay: 2.6 });
+  metallophone(311.13, { gain: 0.2, decay: 3, delay: 0.3 });
+  gongStrike(61.74, 0.45, 6);
+}

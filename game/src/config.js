@@ -1,106 +1,126 @@
-// Gong Penjaga — data: terrain, unit rosters, the map, and the gamelan tempo wheel.
-// Everything original: a village gate at dusk, its four guardians, and the spirits
-// that come out of the rice fields when the last gong sounds.
+// Gong Penjaga — static definitions: the board, the ground, and everyone who fights on it.
+// Pure data only; world.js turns these definitions into a living battle.
 
-export const COLS = 11;
-export const ROWS = 8;
+export const BOARD_W = 11;
+export const BOARD_H = 8;
 
-// Terrain codes used by the map rows below.
-//   . grass      cost 1
-//   ~ sawah      flooded rice field, cost 2, standing in water blunts melee (-1 damage taken)
-//   = pematang   the dry dike path between fields, cost 1, +1 damage dealt from high dry ground
-//   T beringin   banyan shade, cost 2, cover: -2 damage taken
-//   # batu       stone, impassable, blocks ranged line of sight
-//   G gerbang    the split gate the guardians defend, cost 1
+// Terrain codes used by the hand-drawn map below.
+//   '.' sawah    flooded rice field: slow to cross, blunts melee blows
+//   '=' pematang dry dike path: fast footing, +1 damage for whoever stands on it
+//   'T' beringin banyan shade: cover, -2 damage taken
+//   '#' batu     stone: blocks movement and ranged sight lines
+//   'G' gerbang  the split village gate the guardians defend
 export const TERRAIN = {
-  '.': { name: 'Grass', cost: 1 },
-  '~': { name: 'Sawah', cost: 2, meleeGuard: 1 },
-  '=': { name: 'Pematang', cost: 1, strike: 1 },
-  T: { name: 'Beringin shade', cost: 2, guard: 2 },
-  '#': { name: 'Stone', cost: Infinity, blocksSight: true },
-  G: { name: 'Village gate', cost: 1 },
+  '.': { name: 'Sawah', moveCost: 2, meleeGuard: 2, cover: 0, highGround: 0, blocksSight: false, walkable: true },
+  '=': { name: 'Pematang', moveCost: 1, meleeGuard: 0, cover: 0, highGround: 1, blocksSight: false, walkable: true },
+  T: { name: 'Naungan Beringin', moveCost: 1, meleeGuard: 0, cover: 2, highGround: 0, blocksSight: false, walkable: true },
+  '#': { name: 'Batu', moveCost: Infinity, meleeGuard: 0, cover: 0, highGround: 0, blocksSight: true, walkable: false },
+  G: { name: 'Gerbang Desa', moveCost: 1, meleeGuard: 0, cover: 0, highGround: 0, blocksSight: false, walkable: true },
 };
 
-export const MAP = [
-  '..~~..T..~.',
-  '.=~~..#..~~',
-  '.=..TT...~.',
-  'G=..~~..#..',
-  'G=..~~..T..',
-  '.=..TT...~.',
-  '.=~~..#..~~',
-  '..~~..T..~.',
+// The battlefield at dusk: a pematang cross through flooded sawah, banyan shade
+// in the corners, stones guarding the north approach, the gate at the south edge.
+export const MAP_ROWS = [
+  '..T..=..T..',
+  '....#=#....',
+  '.T.#.=...T.',
+  '===========',
+  '.T...=.#.T.',
+  '....#=#....',
+  '..T..=..T..',
+  '.....G.....',
 ];
 
-// The gamelan tempo wheel. Each round the beat advances one step; guardians whose
-// instrument matches the beat strike harder and move farther that round. The big
-// gong round empowers everyone a little. Enemies never hear the music.
+// The gamelan cycle. Each round one instrument sounds; guardians tuned to it
+// strike harder, and on the gong round the whole village line surges.
+// The spirits never hear the music, so they never gain the bonus.
 export const BEATS = [
-  { id: 'kenong', name: 'Kenong', note: 'Penari & Dalang +2 damage', classes: ['penari', 'dalang'] },
-  { id: 'kempul', name: 'Kempul', note: 'Barongan & Penabuh +2 damage', classes: ['barongan', 'penabuh'] },
-  { id: 'gong', name: 'GONG', note: 'All guardians +1 damage, +1 move', classes: ['barongan', 'penari', 'dalang', 'penabuh'], gong: true },
+  { id: 'kenong', name: 'Kenong', bonus: 2, blurb: 'Kenong rings — Barongan and Ki Dalang strike +2.' },
+  { id: 'kempul', name: 'Kempul', bonus: 2, blurb: 'Kempul answers — Sari and Wira strike +2.' },
+  { id: 'gong', name: 'GONG', bonus: 1, blurb: 'The great GONG — every guardian +1 damage and +1 move.' },
 ];
 
-// kind drives the drawing; cls ties a guardian to the tempo wheel.
-export const HEROES = [
+// The four guardians of the gate. `instrument` is the beat that empowers them.
+export const GUARDIANS = [
   {
-    id: 'barongan', name: 'Barongan', title: 'The Lion Mask', cls: 'barongan', kind: 'barongan',
-    hp: 30, atk: 8, def: 3, move: 4, range: 1, speed: 5, x: 1, y: 3,
-    special: { name: 'Roar of the Gate', desc: '4 damage to every adjacent spirit, pushes them back', cooldown: 3 },
-    color: '#e2483d', trim: '#f6c453',
+    id: 'barongan', name: 'Barongan', title: 'the lion mask', side: 'guardian',
+    hp: 34, atk: 9, move: 4, range: 1, speed: 6, instrument: 'kenong',
+    x: 5, y: 6, color: '#e2483d', accent: '#ffd166',
+    special: {
+      id: 'roar', name: 'Gate-Shaking Roar', cooldown: 3,
+      blurb: 'Roar: every spirit beside Barongan takes heavy damage and is shoved back a tile.',
+    },
   },
   {
-    id: 'penari', name: 'Sari the Penari', title: 'Fan Dancer', cls: 'penari', kind: 'penari',
-    hp: 20, atk: 7, def: 1, move: 6, range: 2, speed: 9, x: 1, y: 2,
-    special: { name: 'Fan Cyclone', desc: 'Strike twice at range 2 for 5 each', cooldown: 3 },
-    color: '#e5639e', trim: '#ffd9ec',
+    id: 'sari', name: 'Sari', title: 'the fan dancer', side: 'guardian',
+    hp: 26, atk: 7, move: 5, range: 2, speed: 9, instrument: 'kempul',
+    x: 3, y: 6, color: '#ef7aa5', accent: '#ffe3ee',
+    special: {
+      id: 'cyclone', name: 'Fan Cyclone', cooldown: 3,
+      blurb: 'Cyclone: spirits within 2 tiles are cut by the fans and pushed away.',
+    },
   },
   {
-    id: 'dalang', name: 'Ki Dalang', title: 'Puppet Master', cls: 'dalang', kind: 'dalang',
-    hp: 18, atk: 8, def: 0, move: 4, range: 3, speed: 6, x: 1, y: 5,
-    special: { name: 'Shadow Puppet', desc: 'A puppet strikes any spirit within 4 for 9', cooldown: 4 },
-    color: '#7c5cd6', trim: '#d9ccff',
+    id: 'dalang', name: 'Ki Dalang', title: 'the puppet master', side: 'guardian',
+    hp: 24, atk: 8, move: 4, range: 4, speed: 7, instrument: 'kenong',
+    x: 7, y: 6, color: '#8a6fd6', accent: '#e6dcff',
+    special: {
+      id: 'puppet', name: 'Leaping Shadow Puppet', cooldown: 3,
+      blurb: 'Shadow puppet: one spirit within 5 tiles takes a crushing blow through the screen.',
+    },
   },
   {
-    id: 'penabuh', name: 'Wira the Penabuh', title: 'Gong Keeper', cls: 'penabuh', kind: 'penabuh',
-    hp: 22, atk: 5, def: 2, move: 5, range: 1, speed: 7, x: 1, y: 4,
-    special: { name: 'Healing Gong', desc: 'Restore 9 HP to every guardian within 2', cooldown: 3 },
-    color: '#2ea8a0', trim: '#c8f4ef',
+    id: 'wira', name: 'Wira', title: 'the gong keeper', side: 'guardian',
+    hp: 28, atk: 6, move: 4, range: 2, speed: 5, instrument: 'kempul',
+    x: 5, y: 7, color: '#3fa7a0', accent: '#d8fff8',
+    special: {
+      id: 'healing-gong', name: 'Healing Gong', cooldown: 3, heal: 11,
+      blurb: 'Healing gong: wounded guardians within 2 tiles recover 11 HP.',
+    },
   },
 ];
 
+// The six spirits coming down from the rice fields. They have no instrument:
+// the music is not for them.
 export const SPIRITS = [
   {
-    id: 'buto', name: 'Buto Ijo', title: 'The Green Giant', kind: 'buto', boss: true,
-    hp: 42, atk: 10, def: 3, move: 3, range: 1, speed: 4, x: 9, y: 3,
-    color: '#3f7a3a', trim: '#b7e39a',
+    id: 'buto', name: 'Buto Ijo', title: 'the green giant', side: 'spirit',
+    hp: 42, atk: 11, move: 3, range: 1, speed: 4, instrument: null,
+    x: 5, y: 1, color: '#5da653', accent: '#d9f2c2', boss: true,
   },
   {
-    id: 'genderuwo', name: 'Genderuwo', title: 'The Hairy One', kind: 'genderuwo',
-    hp: 28, atk: 9, def: 2, move: 4, range: 1, speed: 5, x: 9, y: 5,
-    color: '#5a4632', trim: '#c9a87c',
+    id: 'genderuwo', name: 'Genderuwo', title: 'the hairy one', side: 'spirit',
+    hp: 28, atk: 9, move: 4, range: 1, speed: 6, instrument: null,
+    x: 3, y: 0, color: '#6b4a35', accent: '#e8c39e',
   },
   {
-    id: 'kunti', name: 'Kuntilanak', title: 'She Who Laughs', kind: 'kunti',
-    hp: 16, atk: 7, def: 0, move: 5, range: 3, speed: 8, x: 10, y: 1,
-    color: '#e8e4da', trim: '#9db4c8',
+    id: 'kuntilanak', name: 'Kuntilanak', title: 'the white lady', side: 'spirit',
+    hp: 16, atk: 7, move: 5, range: 2, speed: 10, instrument: null,
+    x: 7, y: 0, color: '#e9e4da', accent: '#3a3a44',
   },
   {
-    id: 'leak', name: 'Leak', title: 'The Flying Head', kind: 'leak',
-    hp: 15, atk: 9, def: 0, move: 7, range: 1, speed: 10, x: 10, y: 6,
-    color: '#c23b4e', trim: '#ffb3ab',
+    id: 'leak', name: 'Leak', title: 'the flying head', side: 'spirit',
+    hp: 15, atk: 7, move: 4, range: 3, speed: 8, instrument: null,
+    x: 5, y: 0, color: '#c94f6d', accent: '#ffd9e2',
   },
   {
-    id: 'pocong', name: 'Pocong', title: 'The Hopping Shroud', kind: 'pocong',
-    hp: 20, atk: 7, def: 1, move: 5, range: 1, speed: 6, x: 8, y: 0,
-    color: '#d8d2c4', trim: '#8a8272',
+    id: 'pocong', name: 'Pocong', title: 'the shrouded hopper', side: 'spirit',
+    hp: 20, atk: 8, move: 3, range: 1, speed: 5, instrument: null,
+    x: 2, y: 1, color: '#cfd8c9', accent: '#5c6656',
   },
   {
-    id: 'tuyul', name: 'Tuyul', title: 'The Little Thief', kind: 'tuyul',
-    hp: 12, atk: 6, def: 0, move: 6, range: 2, speed: 11, x: 8, y: 7,
-    color: '#8fb573', trim: '#e6f2c8',
+    id: 'tuyul', name: 'Tuyul', title: 'the little thief', side: 'spirit',
+    hp: 12, atk: 6, move: 6, range: 1, speed: 11, instrument: null,
+    x: 8, y: 1, color: '#d9a05b', accent: '#fff0d6',
   },
 ];
 
-export const TITLE = 'GONG PENJAGA';
-export const SUBTITLE = 'Guardians of the Village Gate';
+export const MAX_ROUNDS = 40;
+
+// Star rating for a won battle: flawless and fast is three stars.
+export function starRating(guardiansStanding, roundsUsed) {
+  if (guardiansStanding >= 4) return 3;
+  if (guardiansStanding === 3 && roundsUsed <= 9) return 3;
+  if (guardiansStanding >= 2) return 2;
+  return 1;
+}
